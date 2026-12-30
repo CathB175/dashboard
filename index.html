@@ -1104,7 +1104,7 @@
     // window (recalculated from "today" on every load/refresh), not a
     // one-time fill of the whole year — raise this if events should be
     // visible further in advance.
-    const RECURRING_HORIZON_WEEKS = 52;
+    const RECURRING_HORIZON_WEEKS = 104;
 
     function findTermRange(dateStr, termRanges) {
         return termRanges.find(r => dateStr >= r.start_date && dateStr <= r.end_date);
@@ -1129,13 +1129,21 @@
 
         let weeksCovered = 0;
         while (weeksCovered < weeksAhead) {
-            const range = findTermRange(d, termRanges);
-            if (!occurrenceAllowedForTermFilter(rule, range)) {
+            const school = rule.school_schedule;
+            if (school && d > school.end) break;
+            const range = school ? {
+                label: school.terms.some(([a,b]) => a <= d && d <= b) && !school.closed.includes(d)
+                    ? 'term' : 'holiday'
+            } : findTermRange(d, termRanges);
+            if ((school?.start && d < school.start) || (!occurrenceAllowedForTermFilter(rule, range) && !school?.include?.includes(d))) {
                 d = addDaysStr(d, 7 * rule.interval_weeks);
                 weeksCovered += rule.interval_weeks;
                 continue;
             }
-            results.push({ date: d, label: resolveRuleLabel(rule, range) });
+            let label = resolveRuleLabel(rule, range);
+            if (school?.change) label = range.label === 'holiday' ? school.holiday
+                : d < school.change ? school.before : school.after;
+            results.push({ date: d, label });
             d = addDaysStr(d, 7 * rule.interval_weeks);
             weeksCovered += rule.interval_weeks;
         }
@@ -1158,6 +1166,7 @@
             db.from('term_dates').select('*'),
             db.from('recurring_event_exceptions').select('*')
         ]);
+        if (rulesRes.error || termRes.error || exceptionsRes.error) return;
         recurringRules = rulesRes.data || [];
         termDates = termRes.data || [];
         const allExceptions = exceptionsRes.data || [];
@@ -1166,10 +1175,11 @@
         const exceptionsByKey = new Map(allExceptions.map(e => [`${e.rule_id}:${e.exception_date}`, e]));
 
         const today = todayStr();
-        const { data: existingAuto } = await db.from('events')
+        const { data: existingAuto, error: readError } = await db.from('events')
             .select('*')
             .not('source_rule_id', 'is', null)
             .gte('event_date', today);
+        if (readError) return;
         const existing = existingAuto || [];
         const existingByKey = new Map(existing.map(e => [`${e.source_rule_id}:${e.event_date}`, e]));
 
